@@ -1,5 +1,7 @@
-# Checks the trust policies: a job in the dev environment should get the dev
-# role but be refused the prod role. Read-only, creates nothing.
+# Checks the trust policies from both sides:
+# - a job in the dev environment gets the dev role, but is refused the prod role
+# - a job in the prod environment (after approval) gets the prod role, but is refused the dev role
+# Read-only, creates nothing.
 name: Trust demo
 
 on:
@@ -54,9 +56,60 @@ jobs:
         run: |
           if [ "$OUTCOME" = "failure" ]; then
             echo "PASS: prod role denied the dev job"
-            echo "### Trust demo: PASS - prod role rejected the dev job" >> "$GITHUB_STEP_SUMMARY"
+            echo "### Dev job: PASS - prod role rejected the dev job" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "FAIL: prod role accepted a dev token - check the trust policy"
-            echo "### Trust demo: FAIL - prod trust policy is too loose" >> "$GITHUB_STEP_SUMMARY"
+            echo "### Dev job: FAIL - prod trust policy is too loose" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+  prod-job-tries-both-roles:
+    name: Prod job tries prod role and dev role
+    needs: dev-job-tries-both-roles
+    runs-on: ubuntu-latest
+    environment: prod
+    permissions:
+      id-token: write
+    steps:
+      - name: Show the OIDC token claims
+        run: |
+          token_json=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com")
+          jwt=$(echo "$token_json" | jq -r '.value')
+          echo "::add-mask::$jwt"
+          payload=$(echo "$jwt" | cut -d. -f2 | tr '_-' '/+')
+          while [ $(( ${#payload} % 4 )) -ne 0 ]; do payload="${payload}="; done
+          echo "$payload" | base64 -d | jq '{iss, sub, aud, environment, ref, repository, exp}'
+
+      - name: Assume prod role (should work)
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        with:
+          role-to-assume: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/idp-poc-apply-prod
+          role-session-name: trust-demo-prod-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Show which identity we are
+        run: aws sts get-caller-identity --query Arn --output text
+
+      - name: Assume dev role (should be denied)
+        id: dev_attempt
+        continue-on-error: true
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        with:
+          role-to-assume: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/idp-poc-apply-dev
+          role-session-name: trust-demo-dev-from-prod-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+          disable-retry: true
+
+      - name: Result
+        env:
+          OUTCOME: ${{ steps.dev_attempt.outcome }}
+        run: |
+          if [ "$OUTCOME" = "failure" ]; then
+            echo "PASS: dev role denied the prod job"
+            echo "### Prod job: PASS - dev role rejected the prod job" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "FAIL: dev role accepted a prod token - check the trust policy"
+            echo "### Prod job: FAIL - dev trust policy is too loose" >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi

@@ -35,7 +35,7 @@ module "environment" {
 
   environment        = "dev"
   vpc_cidr           = "10.10.0.0/16"
-  log_retention_days = 7
+  log_retention_days = 10
 
   tags = {
     project = "idp-poc"

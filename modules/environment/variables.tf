@@ -39,6 +39,11 @@ variable "log_retention_days" {
   description = "Flow log retention in days"
   type        = number
   default     = 7
+
+  validation {
+    condition     = contains([1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365], var.log_retention_days)
+    error_message = "log_retention_days must be a CloudWatch-supported value (e.g. 7, 14, 30)."
+  }
 }
 
 variable "force_destroy" {
